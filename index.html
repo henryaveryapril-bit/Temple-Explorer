@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Temple Quest: Economy Rebalance</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
+        canvas { display: block; }
+        #ui { position: absolute; top: 20px; left: 20px; color: gold; font-size: 22px; z-index: 100; text-shadow: 2px 2px #000; pointer-events: none; line-height: 1.5;}
+        #shop { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: #2e1a1a; border: 4px solid gold; padding: 30px;
+            display: none; flex-direction: column; align-items: center; z-index: 200; box-shadow: 0 0 50px #000;
+            min-width: 320px;
+        }
+        .msg { color: #4caf50; font-size: 14px; height: 20px; margin-bottom: 5px; font-weight: bold; text-align: center; }
+        button { width: 100%; padding: 12px; margin: 5px 0; background: #5d4037; color: gold; border: 3px solid gold; cursor: pointer; font-size: 16px; font-weight: bold; }
+        button:hover { background: gold; color: #000; }
+        button.special { border-color: #4caf50; color: #4caf50; }
+        #startBtn { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            z-index: 500; font-size: 30px; padding: 20px 40px; border: 5px solid gold; 
+            background: #3e2723; color: gold; cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        GOLD: <span id="gVal">0</span> | HP: <span id="hVal">3</span><br>
+        FLOOR: <span id="fVal">1</span> | SAVE POINT: <span id="sVal">1</span>
+    </div>
+    
+    <button id="startBtn" onclick="startGame()">START ADVENTURE</button>
+
+    <div id="shop">
+        <h1 style="color:gold; margin:0 0 10px 0; text-align:center;">CHAMBER CLEARED</h1>
+        <div id="shopMsg" class="msg"></div>
+        <button onclick="buy('HP', 100)">+1 HP (100G)</button>
+        <button onclick="buy('BOOTS', 150)">SPEED BOOTS (150G)</button>
+        <div id="specials" style="display:none;">
+            <p style="color:#8eff00; font-size:10px; margin:0;">Machete cuts BRIGHT vines</p>
+            <button class="special" onclick="buy('LASSO', 250)">MAGNET LASSO (250G)</button>
+            <button class="special" onclick="buy('MACHETE', 200)">MACHETE (200G)</button>
+        </div>
+        <button onclick="nextLevel()" style="background:gold; color:black; margin-top:15px;">ENTER NEXT FLOOR</button>
+    </div>
+
+    <canvas id="game"></canvas>
+
+<script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    // --- AUDIO SETUP ---
+    const bgMusic = new Audio('background.mp3');
+    bgMusic.loop = true;
+    bgMusic.volume = 0.8;
+
+    const coinSound = new Audio('coin.mp3');
+    coinSound.volume = 0.05;
+
+    const deathSound = new Audio('death.mp3');
+    deathSound.volume = 0.1;
+
+    const spikeSound = new Audio('spike.mp3');
+    spikeSound.volume = 0.3;
+
+    const buySound = new Audio('buy.mp3');
+    buySound.volume = 0.4;
+
+    // Updated walking sound volume to 0.65
+    const walkSound = new Audio('walk.mp3');
+    walkSound.loop = true;
+    walkSound.volume = 0.65; 
+
+    let gold = 0, hp = 3, floor = 1, checkpoint = 1, time = 0, state = "WAIT";
+    let hasBoots = false, hasLasso = false, hasMachete = false;
+    let cutsceneTime = 0, jungleX = 0;
+    const keys = {};
+
+    let blocks = [], coins = [], ceilingSpikes = [], floorSpikes = [], traps = [], torches = [], saws = [], vines = [];
+    let p = { x: 200, y: 0, vx: 0, vy: 0, w: 60, h: 100, onG: false, frame: 0 };
+    let idol = { x: 0, y: 0 }, camX = 0;
+
+    function seededRandom(seed) {
+        let x = Math.sin(seed++) * 10000;
+        return x - Math.floor(x);
+    }
+
+    function init() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        blocks = []; coins = []; ceilingSpikes = []; floorSpikes = []; traps = []; torches = []; saws = []; vines = [];
+        
+        const sz = 160;
+        const mapW = 25 + (floor * 3);
+        const groundY = canvas.height - 200;
+        let seed = floor * 1234;
+
+        for(let i=0; i < mapW; i++) {
+            blocks.push({ x: i*sz, y: 0, w: sz, h: sz }); 
+            blocks.push({ x: i*sz, y: groundY, w: sz, h: sz });
+
+            if (seededRandom(seed++) > 0.7) {
+                let isSecret = (floor >= 3 && seededRandom(seed++) > 0.82);
+                vines.push({ x: i*sz + 80, y: sz, len: 140 + seededRandom(seed++)*120, secret: isSecret, cut: false });
+                if(isSecret) {
+                    for(let j=0; j<8; j++) {
+                        coins.push({ x: i*sz + 80, y: sz + 120 + (j*35), active: true, secret: true });
+                    }
+                }
+            }
+
+            if (i > 3 && i < mapW - 5 && seededRandom(seed++) > 0.65) {
+                blocks.push({ x: i*sz, y: groundY - (sz * 1.5), w: sz, h: 45 });
+            }
+
+            if (i % 5 === 0) torches.push({ x: i*sz + 80, y: 250 });
+
+            if (floor > 1 && i % 8 === 0 && i > 5) {
+                saws.push({ x: i*sz, y: groundY - 110, range: 220, speed: 0.04 + (floor*0.005), angle: seededRandom(seed++)*Math.PI });
+            }
+            if (i % 7 === 0 && i > 4 && i < mapW - 4) {
+                traps.push({ x: i*sz + 20, y: groundY - 15, w: 120, h: 15 });
+                ceilingSpikes.push({ x: i*sz, y: sz, w: sz, h: 110, curY: sz, fall: false });
+            }
+            if (i % 11 === 0 && i > 6) {
+                floorSpikes.push({ x: i*sz, y: groundY - 45, w: sz, h: 45 });
+            }
+
+            if (i > 2 && seededRandom(seed++) > 0.5) {
+                coins.push({ x: i*sz + 80, y: groundY - 120 - (seededRandom(seed++)*150), active: true, secret: false });
+            }
+        }
+
+        idol.x = (mapW - 3) * sz;
+        idol.y = groundY - 100;
+        p.x = 250; p.y = groundY - 150;
+        p.vx = 0; p.vy = 0;
+        updateUI();
+    }
+
+    function buy(type, cost) {
+        const msg = document.getElementById("shopMsg");
+        if (gold >= cost) {
+            gold -= cost;
+            if (type === 'HP') hp++;
+            if (type === 'BOOTS') hasBoots = true;
+            if (type === 'LASSO') hasLasso = true;
+            if (type === 'MACHETE') hasMachete = true;
+            
+            buySound.currentTime = 0;
+            buySound.play();
+
+            msg.style.color = "#4caf50"; msg.innerText = "PURCHASED!";
+            updateUI();
+        } else {
+            msg.style.color = "red"; msg.innerText = "NOT ENOUGH GOLD!";
+        }
+        setTimeout(() => msg.innerText = "", 1500);
+    }
+
+    function nextLevel() {
+        floor++;
+        if ((floor - 1) % 3 === 0) checkpoint = floor;
+        hasLasso = false; 
+        document.getElementById('shop').style.display = "none";
+        state = "PLAY";
+        init();
+    }
+
+    function updateUI() {
+        document.getElementById('gVal').innerText = gold;
+        document.getElementById('hVal').innerText = hp;
+        document.getElementById('fVal').innerText = floor;
+        document.getElementById('sVal').innerText = checkpoint;
+    }
+
+    function drawIndy(x, y, frame) {
+        let walk = Math.sin(frame) * 15;
+        ctx.fillStyle = "#3e2723"; ctx.fillRect(x-25, y+5, 110, 12); 
+        ctx.fillStyle = "#5d4037"; ctx.fillRect(x+5, y-35, 50, 40); 
+        ctx.fillStyle = "#2b1d0e"; ctx.fillRect(x+5, y-5, 50, 8); 
+        ctx.fillStyle = "#ffdbac"; ctx.fillRect(x+10, y+17, 40, 35); 
+        ctx.fillStyle = "#4e342e"; ctx.fillRect(x, y+52, 60, 48); 
+        ctx.fillStyle = "#c68642"; ctx.fillRect(x, y+100, 25, 15+walk); ctx.fillRect(x+35, y+100, 25, 15-walk); 
+        if(hasLasso) { ctx.strokeStyle = "gold"; ctx.lineWidth=2; ctx.strokeRect(x-10,y-40,80,160); }
+    }
+
+    function die() {
+        walkSound.pause(); 
+        deathSound.currentTime = 0;
+        deathSound.play();
+
+        hp--; 
+        gold = 0; 
+        hasLasso = false;
+        
+        if (hp <= 0) { 
+            floor = checkpoint; 
+            hp = 3; 
+            hasBoots = false; 
+            hasMachete = false;
+        }
+        
+        updateUI();
+        init();
+    }
+
+    function gameLoop() {
+        if (state === "PLAY") {
+            time += 0.05;
+            let moveSpeed = hasBoots ? 2.5 : 1.8;
+            let isMoving = false;
+
+            if (keys['ArrowLeft']) { p.vx -= moveSpeed; p.frame += 0.2; isMoving = true; }
+            else if (keys['ArrowRight']) { p.vx += moveSpeed; p.frame += 0.2; isMoving = true; }
+            else p.frame = 0;
+
+            // WALKING SOUND LOGIC
+            if (isMoving && p.onG) {
+                if (walkSound.paused) walkSound.play();
+            } else {
+                walkSound.pause();
+            }
+
+            p.vx *= 0.82; p.vy += 1.2;
+            p.x += p.vx; p.y += p.vy;
+            p.onG = false;
+
+            blocks.forEach(b => {
+                if (p.x < b.x + b.w && p.x + p.w > b.x && p.y < b.y + b.h && p.y + p.h > b.y) {
+                    if (p.vy > 0 && p.y + p.h < b.y + 50) { p.y = b.y - p.h; p.vy = 0; p.onG = true; }
+                    else if (p.vx > 0 && p.x + p.w < b.x + 30) p.x = b.x - p.w;
+                    else if (p.vx < 0 && p.x > b.x + b.w - 30) p.x = b.x + b.w;
+                    else if (p.vy < 0) { p.y = b.y + b.h; p.vy = 0; }
+                }
+            });
+
+            if (keys['ArrowUp'] && p.onG) p.vy = -28;
+
+            vines.forEach(v => {
+                if(!v.cut && Math.abs(p.x - v.x) < 70 && p.y < v.y + v.len && p.y + p.h > v.y) {
+                    if(hasMachete && v.secret) { 
+                        v.cut = true; 
+                        hasMachete = false; 
+                    }
+                }
+            });
+
+            traps.forEach(t => {
+                if (Math.abs(p.x - t.x) < 80 && p.y + p.h > t.y - 10) {
+                    ceilingSpikes.forEach(s => { 
+                        if(Math.abs(s.x - t.x) < 50 && !s.fall) {
+                            s.fall = true;
+                            const sound = spikeSound.cloneNode();
+                            sound.volume = spikeSound.volume;
+                            sound.play();
+                        } 
+                    });
+                }
+            });
+
+            saws.forEach(s => {
+                s.angle += s.speed;
+                let curX = s.x + Math.sin(s.angle) * s.range;
+                if (p.x < curX + 70 && p.x + p.w > curX && p.y < s.y + 70 && p.y + p.h > s.y) die();
+            });
+
+            ceilingSpikes.forEach(s => {
+                if (s.fall) s.curY += 28;
+                if (p.x < s.x + s.w - 20 && p.x + p.w > s.x + 20 && p.y < s.curY + s.h && p.y + p.h > s.curY) die();
+            });
+
+            floorSpikes.forEach(s => {
+                if (p.x < s.x + s.w - 30 && p.x + p.w > s.x + 30 && p.y + p.h > s.y + 10) die();
+            });
+
+            coins.forEach(c => {
+                if (c.active) {
+                    let parentVine = vines.find(v => v.secret && Math.abs(v.x - c.x) < 20);
+                    if(!c.secret || (parentVine && parentVine.cut)) {
+                        if(hasLasso) { c.x += (p.x - c.x) * 0.1; c.y += (p.y - c.y) * 0.1; }
+                        if (Math.abs(p.x - c.x) < 70 && Math.abs(p.y - c.y) < 70) { 
+                            c.active = false; 
+                            gold += 25;
+                            
+                            const s = coinSound.cloneNode();
+                            s.volume = coinSound.volume;
+                            s.play();
+
+                            updateUI(); 
+                        }
+                    }
+                }
+            });
+
+            if (Math.abs(p.x - idol.x) < 90 && Math.abs(p.y - idol.y) < 130) {
+                state = "CUTSCENE"; cutsceneTime = 0;
+                walkSound.pause(); 
+            }
+
+            camX = p.x - canvas.width / 2;
+            ctx.fillStyle = "#1a0f00"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.save(); ctx.translate(-camX, 0);
+
+            torches.forEach(t => {
+                let flick = Math.sin(time * 15) * 15;
+                let g = ctx.createRadialGradient(t.x, t.y, 0, t.x, t.y, 350 + flick);
+                g.addColorStop(0, "rgba(255, 180, 50, 0.3)"); g.addColorStop(1, "transparent");
+                ctx.fillStyle = g; ctx.fillRect(t.x-400, t.y-400, 800, 800);
+                ctx.fillStyle = "#3e2723"; ctx.fillRect(t.x-8, t.y, 16, 50);
+                ctx.fillStyle = "#ff5500"; ctx.fillRect(t.x-15, t.y-30 + (flick/4), 30, 30);
+            });
+
+            let beam = ctx.createLinearGradient(idol.x, 0, idol.x, canvas.height);
+            beam.addColorStop(0, "rgba(255,255,255,0.4)"); beam.addColorStop(0.9, "transparent");
+            ctx.fillStyle = beam; ctx.fillRect(idol.x - 120, 0, 350, canvas.height);
+
+            vines.forEach(v => {
+                if(!v.cut) {
+                    let sway = Math.sin(time + v.x) * 15;
+                    ctx.strokeStyle = v.secret ? "#8eff00" : "#223d00"; 
+                    ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(v.x, v.y);
+                    ctx.quadraticCurveTo(v.x + sway, v.y + v.len/2, v.x, v.y + v.len); ctx.stroke();
+                }
+            });
+
+            blocks.forEach(b => {
+                ctx.fillStyle = "#5d4037"; ctx.fillRect(b.x, b.y, b.w, b.h);
+                ctx.strokeStyle = "#3e2723"; ctx.lineWidth = 4; ctx.strokeRect(b.x, b.y, b.w, b.h);
+            });
+
+            saws.forEach(s => {
+                ctx.save(); ctx.translate(s.x + Math.sin(s.angle)*s.range + 40, s.y + 40);
+                ctx.rotate(time * 12); ctx.fillStyle = "#bbb";
+                for(let i=0; i<8; i++) { ctx.rotate(Math.PI/4); ctx.fillRect(-50, -6, 100, 12); }
+                ctx.restore();
+            });
+
+            ctx.fillStyle = "gold"; 
+            coins.forEach(c => { 
+                let parentVine = vines.find(v => v.secret && Math.abs(v.x - c.x) < 20);
+                if(c.active && (!c.secret || (parentVine && parentVine.cut))) { 
+                    ctx.beginPath(); ctx.arc(c.x, c.y, 15, 0, 7); ctx.fill(); 
+                } 
+            });
+
+            ctx.fillStyle = "#ffd700"; ctx.fillRect(idol.x, idol.y, 65, 90); 
+            ctx.fillStyle = "#9e9e9e";
+            ceilingSpikes.forEach(s => {
+                for(let i=0; i<3; i++) { ctx.beginPath(); ctx.moveTo(s.x+(i*53), s.curY); ctx.lineTo(s.x+26+(i*53), s.curY+s.h); ctx.lineTo(s.x+53+(i*53), s.curY); ctx.fill(); }
+            });
+            floorSpikes.forEach(s => {
+                for(let i=0; i<3; i++) { ctx.beginPath(); ctx.moveTo(s.x+(i*53), s.y+s.h); ctx.lineTo(s.x+26+(i*53), s.y); ctx.lineTo(s.x+53+(i*53), s.y+s.h); ctx.fill(); }
+            });
+            ctx.fillStyle = "#8d6e63"; traps.forEach(t => ctx.fillRect(t.x, t.y, t.w, t.h));
+
+            drawIndy(p.x, p.y, p.frame);
+            ctx.restore();
+        } 
+        else if (state === "CUTSCENE") {
+            cutsceneTime++; jungleX += 8;
+            ctx.fillStyle = "#051a05"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            for(let i=0; i<15; i++) {
+                let ox = (i*350 - (jungleX % 350));
+                ctx.fillStyle = "#0a2a0a"; ctx.fillRect(ox, 0, 120, canvas.height);
+                ctx.fillStyle = "#1e3d1e"; ctx.beginPath(); ctx.arc(ox+60, 150, 150, 0, 7); ctx.fill();
+            }
+            ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.font = "bold 30px Courier New";
+            ctx.fillText("ESCAPING TO THE JUNGLE...", canvas.width/2, 100);
+            drawIndy(canvas.width/2 - 30, canvas.height/2 + 50, cutsceneTime * 0.3);
+            if (cutsceneTime > 160) {
+                state = "SHOP"; document.getElementById('shop').style.display = 'flex';
+                document.getElementById('specials').style.display = (floor >= 2) ? 'block' : 'none';
+            }
+        }
+        requestAnimationFrame(gameLoop);
+    }
+
+    function startGame() {
+        document.getElementById('startBtn').style.display = 'none';
+        bgMusic.play().catch(e => console.log("Waiting for interaction"));
+        state = "PLAY";
+        init();
+    }
+
+    window.addEventListener('keydown', e => keys[e.code] = true);
+    window.addEventListener('keyup', e => keys[e.code] = false);
+    init();
+    requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
